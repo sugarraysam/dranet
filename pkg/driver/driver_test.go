@@ -913,3 +913,36 @@ func TestEndToEndNRISessionAndRuntimeRestart(t *testing.T) {
 		t.Error("CheckNRI() after Stop() = nil, want error")
 	}
 }
+
+type countingPlugin struct {
+	kubeletplugin.DRAPlugin
+	prepares int
+}
+
+func (p *countingPlugin) PrepareResourceClaims(ctx context.Context, claims []*resourcev1.ResourceClaim) (map[types.UID]kubeletplugin.PrepareResult, error) {
+	p.prepares++
+	return p.DRAPlugin.PrepareResourceClaims(ctx, claims)
+}
+
+// TestKubeletPluginWrapper checks that WithDRAPluginWrapper decides what Start
+// registers with the kubelet, and that the wrapper reaches the driver.
+func TestKubeletPluginWrapper(t *testing.T) {
+	np := New("test.driver", fake.NewSimpleClientset(), "node-1", mustNewPodConfigStore())
+	if got := np.kubeletPlugin(); got != kubeletplugin.DRAPlugin(np) {
+		t.Fatalf("kubeletPlugin() without a wrapper = %T, want the driver", got)
+	}
+
+	var wrapped *countingPlugin
+	np = New("test.driver", fake.NewSimpleClientset(), "node-1", mustNewPodConfigStore(),
+		WithDRAPluginWrapper(func(inner kubeletplugin.DRAPlugin) kubeletplugin.DRAPlugin {
+			wrapped = &countingPlugin{DRAPlugin: inner}
+			return wrapped
+		}))
+	got := np.kubeletPlugin()
+	if got != kubeletplugin.DRAPlugin(wrapped) || wrapped.DRAPlugin != kubeletplugin.DRAPlugin(np) {
+		t.Fatalf("kubeletPlugin() = %T, want the wrapper around the driver", got)
+	}
+	if _, err := got.PrepareResourceClaims(context.Background(), nil); err != nil || wrapped.prepares != 1 {
+		t.Fatalf("PrepareResourceClaims through the wrapper: err=%v, calls=%d", err, wrapped.prepares)
+	}
+}

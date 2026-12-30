@@ -116,6 +116,16 @@ func WithInventory(db inventoryDB) Option {
 	}
 }
 
+// WithDRAPluginWrapper wraps the DRA plugin the driver registers with the
+// kubelet. A program that embeds the driver can use it to add to the results of
+// NodePrepareResources, for example CDI device IDs for its own CDI specs,
+// without a fork of Start.
+func WithDRAPluginWrapper(wrap func(kubeletplugin.DRAPlugin) kubeletplugin.DRAPlugin) Option {
+	return func(o *NetworkDriver) {
+		o.wrapDRAPlugin = wrap
+	}
+}
+
 // WithKubeletRootDir sets the kubelet data directory (its --root-dir). The
 // driver's registration socket lives under <dir>/plugins_registry and its
 // dra.sock under <dir>/plugins. Set this when the kubelet runs with a
@@ -149,6 +159,10 @@ type NetworkDriver struct {
 	// kubeletRootDir is the kubelet data directory (its --root-dir). Set when the
 	// kubelet runs with a non-default --root-dir.
 	kubeletRootDir string
+
+	// wrapDRAPlugin, if set, wraps the driver before it is registered with
+	// the kubelet. See WithDRAPluginWrapper.
+	wrapDRAPlugin func(kubeletplugin.DRAPlugin) kubeletplugin.DRAPlugin
 
 	clock clock.WithTicker // Injectable clock for testing
 
@@ -270,7 +284,7 @@ func (np *NetworkDriver) Start(ctx context.Context) error {
 		kubeletplugin.PluginDataDirectoryPath(driverPluginPath),
 		kubeletplugin.HealthService(false),
 	}
-	d, err := kubeletplugin.Start(ctx, np, kubeletOpts...)
+	d, err := kubeletplugin.Start(ctx, np.kubeletPlugin(), kubeletOpts...)
 	if err != nil {
 		return fmt.Errorf("start kubelet plugin: %w", err)
 	}
@@ -312,6 +326,15 @@ func (np *NetworkDriver) Start(ctx context.Context) error {
 	go np.PublishResources(ctx)
 
 	return nil
+}
+
+// kubeletPlugin returns the DRA plugin to register with the kubelet: the
+// driver itself, or the driver wrapped by WithDRAPluginWrapper.
+func (np *NetworkDriver) kubeletPlugin() kubeletplugin.DRAPlugin {
+	if np.wrapDRAPlugin == nil {
+		return np
+	}
+	return np.wrapDRAPlugin(np)
 }
 
 // runNRI keeps the NRI plugin connected to the container runtime until ctx is
